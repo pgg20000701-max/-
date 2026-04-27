@@ -1,6 +1,7 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
+import { GoogleGenAI } from '@google/genai';
 
 // Load environment variables
 dotenv.config();
@@ -145,6 +146,29 @@ app.post('/api/design-params', async (req, res) => {
   }
 });
 
+// Get design params by project ID
+app.get('/api/design-params/project/:project_id', async (req, res) => {
+  try {
+    const { project_id } = req.params;
+
+    const { data, error } = await supabase
+      .from('design_params')
+      .select('*')
+      .eq('project_id', project_id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .single();
+
+    if (error) {
+      return res.status(404).json({ error: 'Design parameters not found' });
+    }
+
+    res.json(data);
+  } catch (error) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 // Create AI generation
 app.post('/api/ai-generations', async (req, res) => {
   try {
@@ -185,7 +209,60 @@ app.get('/api/ai-generations/:design_params_id', async (req, res) => {
   }
 });
 
-// Start server
-app.listen(port, () => {
-  console.log(`Server running on port ${port}`);
+// Generate AI prompts via Gemini
+app.post('/api/generate', async (req, res) => {
+  try {
+    const { projectType, styles, materials, lighting, needs } = req.body;
+    
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({ error: 'Missing Gemini API key in backend' });
+    }
+    
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    
+    const prompt = `You are an architectural AI engine. Based on these parameters, generate two high-quality AI image prompts (one for Midjourney, one for Stable Diffusion) for a futuristic space design.
+      
+      Parameters:
+      - Project Type: ${projectType}
+      - Styles: ${styles.join(', ')}
+      - Materials: ${materials.join(', ')}
+      - Lighting: ${lighting}
+      - Special Needs: ${needs}
+      
+      Return a JSON object with:
+      {
+        "midjourney": "string",
+        "stableDiffusion": "string",
+        "complexity": "string (e.g. Level 4)",
+        "confidence": "string (e.g. 98.4%)"
+      }`;
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3-flash-preview",
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json"
+      }
+    });
+
+    if (response.text) {
+      const result = JSON.parse(response.text);
+      res.json(result);
+    } else {
+      res.status(500).json({ error: 'Failed to generate content' });
+    }
+  } catch (error) {
+    console.error("Generation failed:", error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
 });
+
+// Export app for Vercel Serverless Function
+export default app;
+
+// Start server locally (Vercel sets VERCEL environment variable)
+if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
+  app.listen(port, () => {
+    console.log(`Server running on port ${port}`);
+  });
+}

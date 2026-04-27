@@ -20,8 +20,6 @@ import { ParameterPanel } from './components/ParameterPanel';
 import { Workspace } from './components/Workspace';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Save, FolderOpen } from 'lucide-react';
-import { GoogleGenAI } from '@google/genai';
-import { supabase } from './supabase';
 
 export interface DesignParams {
   projectType: string;
@@ -98,57 +96,47 @@ export default function App() {
     return selectedUrls;
   };
 
-  // Fetch projects from Supabase
+  // Fetch projects from backend
   const fetchProjects = async () => {
     try {
-      const { data, error } = await supabase
-        .from('projects')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        console.error('Error fetching projects:', error);
-        return;
-      }
-
+      const response = await fetch('/api/projects');
+      if (!response.ok) throw new Error('Failed to fetch projects');
+      const data = await response.json();
       setProjects(data || []);
     } catch (error) {
       console.error('Error fetching projects:', error);
     }
   };
 
-  // Create a new project
+  // Create a new project via backend
   const createProject = async () => {
     if (!newProjectName) return;
 
     try {
-      const { data, error } = await supabase
-        .from('projects')
-        .insert({
+      const response = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           name: newProjectName,
           description: newProjectDescription,
           user_id: 'default-user' // Replace with actual user ID in production
         })
-        .select();
+      });
 
-      if (error) {
-        console.error('Error creating project:', error);
-        return;
-      }
+      if (!response.ok) throw new Error('Failed to create project');
+      const data = await response.json();
 
-      if (data && data.length > 0) {
-        setCurrentProject(data[0]);
-        setProjects(prev => [data[0], ...prev]);
-        setShowProjectModal(false);
-        setNewProjectName('');
-        setNewProjectDescription('');
-      }
+      setCurrentProject(data);
+      setProjects(prev => [data, ...prev]);
+      setShowProjectModal(false);
+      setNewProjectName('');
+      setNewProjectDescription('');
     } catch (error) {
       console.error('Error creating project:', error);
     }
   };
 
-  // Save design parameters and AI output
+  // Save design parameters and AI output via backend
   const saveProject = async () => {
     if (!currentProject) {
       setShowProjectModal(true);
@@ -157,9 +145,10 @@ export default function App() {
 
     try {
       // Save design parameters
-      const { data: designParams, error: designParamsError } = await supabase
-        .from('design_params')
-        .insert({
+      const dpResponse = await fetch('/api/design-params', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           project_id: currentProject.id,
           project_type: params.projectType,
           styles: params.styles,
@@ -167,77 +156,53 @@ export default function App() {
           lighting: params.lighting,
           needs: params.needs
         })
-        .select();
+      });
 
-      if (designParamsError) {
-        console.error('Error saving design parameters:', designParamsError);
-        return;
-      }
+      if (!dpResponse.ok) throw new Error('Failed to save design parameters');
+      const designParams = await dpResponse.json();
 
-      if (designParams && designParams.length > 0) {
-        // Save AI generation
-        await supabase
-          .from('ai_generations')
-          .insert({
-            design_params_id: designParams[0].id,
-            midjourney: aiOutput.midjourney,
-            stable_diffusion: aiOutput.stableDiffusion,
-            complexity: aiOutput.complexity,
-            confidence: aiOutput.confidence,
-            image_url: aiOutput.imageUrl,
-            secondary_image_url: aiOutput.secondaryImageUrl
-          });
+      // Save AI generation
+      const aiResponse = await fetch('/api/ai-generations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          design_params_id: designParams.id,
+          midjourney: aiOutput.midjourney,
+          stable_diffusion: aiOutput.stableDiffusion,
+          complexity: aiOutput.complexity,
+          confidence: aiOutput.confidence,
+          image_url: aiOutput.imageUrl,
+          secondary_image_url: aiOutput.secondaryImageUrl
+        })
+      });
 
-        alert('Project saved successfully!');
-      }
+      if (!aiResponse.ok) throw new Error('Failed to save AI generation');
+
+      alert('Project saved successfully!');
     } catch (error) {
       console.error('Error saving project:', error);
       alert('Error saving project. Please try again.');
     }
   };
 
-  // Load project
+  // Load project from backend
   const loadProject = async (projectId: string) => {
     try {
       // Get project details
-      const { data: project, error: projectError } = await supabase
-        .from('projects')
-        .select('*')
-        .eq('id', projectId)
-        .single();
-
-      if (projectError) {
-        console.error('Error loading project:', projectError);
-        return;
-      }
+      const pResponse = await fetch(`/api/projects/${projectId}`);
+      if (!pResponse.ok) throw new Error('Failed to load project');
+      const project = await pResponse.json();
 
       // Get latest design parameters for the project
-      const { data: designParams, error: designParamsError } = await supabase
-        .from('design_params')
-        .select('*')
-        .eq('project_id', projectId)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .single();
+      const dpResponse = await fetch(`/api/design-params/project/${projectId}`);
+      if (!dpResponse.ok) throw new Error('Failed to load design parameters');
+      const designParams = await dpResponse.json();
 
-      if (designParamsError) {
-        console.error('Error loading design parameters:', designParamsError);
-        return;
-      }
-
-      // Get latest AI generation for the design parameters
-      const { data: aiGeneration, error: aiGenerationError } = await supabase
-        .from('ai_generations')
-        .select('*')
-        .eq('design_params_id', designParams.id)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .single();
-
-      if (aiGenerationError) {
-        console.error('Error loading AI generation:', aiGenerationError);
-        return;
-      }
+      // Get AI generations for the design parameters
+      const aiResponse = await fetch(`/api/ai-generations/${designParams.id}`);
+      if (!aiResponse.ok) throw new Error('Failed to load AI generations');
+      const aiGenerations = await aiResponse.json();
+      const aiGeneration = aiGenerations.length > 0 ? aiGenerations[0] : null;
 
       // Update state
       setCurrentProject(project);
@@ -248,15 +213,18 @@ export default function App() {
         lighting: designParams.lighting,
         needs: designParams.needs
       });
-      setAiOutput({
-        midjourney: aiGeneration.midjourney,
-        stableDiffusion: aiGeneration.stable_diffusion,
-        complexity: aiGeneration.complexity,
-        confidence: aiGeneration.confidence,
-        imageUrl: aiGeneration.image_url,
-        secondaryImageUrl: aiGeneration.secondary_image_url,
-        isGenerating: false
-      });
+      
+      if (aiGeneration) {
+        setAiOutput({
+          midjourney: aiGeneration.midjourney,
+          stableDiffusion: aiGeneration.stable_diffusion,
+          complexity: aiGeneration.complexity,
+          confidence: aiGeneration.confidence,
+          imageUrl: aiGeneration.image_url,
+          secondaryImageUrl: aiGeneration.secondary_image_url,
+          isGenerating: false
+        });
+      }
     } catch (error) {
       console.error('Error loading project:', error);
     }
@@ -271,45 +239,25 @@ export default function App() {
     setAiOutput(prev => ({ ...prev, isGenerating: true }));
     
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const prompt = `You are an architectural AI engine. Based on these parameters, generate two high-quality AI image prompts (one for Midjourney, one for Stable Diffusion) for a futuristic space design.
-      
-      Parameters:
-      - Project Type: ${params.projectType}
-      - Styles: ${params.styles.join(', ')}
-      - Materials: ${params.materials.join(', ')}
-      - Lighting: ${params.lighting}
-      - Special Needs: ${params.needs}
-      
-      Return a JSON object with:
-      {
-        "midjourney": "string",
-        "stableDiffusion": "string",
-        "complexity": "string (e.g. Level 4)",
-        "confidence": "string (e.g. 98.4%)"
-      }`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json"
-        }
+      const response = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params)
       });
+      
+      if (!response.ok) throw new Error('Failed to generate prompts');
+      const result = await response.json();
 
-      if (response.text) {
-        const result = JSON.parse(response.text);
-        const styleUrls = getStyleImages(params.styles);
-        const mainImg = styleUrls[Math.floor(Math.random() * styleUrls.length)] + '?q=80&w=1200&auto=format&fit=crop';
-        const secondImg = styleUrls[Math.floor(Math.random() * styleUrls.length)] + '?q=80&w=800&auto=format&fit=crop';
-        
-        setAiOutput({
-          ...result,
-          imageUrl: mainImg,
-          secondaryImageUrl: secondImg,
-          isGenerating: false,
-        });
-      }
+      const styleUrls = getStyleImages(params.styles);
+      const mainImg = styleUrls[Math.floor(Math.random() * styleUrls.length)] + '?q=80&w=1200&auto=format&fit=crop';
+      const secondImg = styleUrls[Math.floor(Math.random() * styleUrls.length)] + '?q=80&w=800&auto=format&fit=crop';
+      
+      setAiOutput({
+        ...result,
+        imageUrl: mainImg,
+        secondaryImageUrl: secondImg,
+        isGenerating: false,
+      });
     } catch (error) {
       console.error("Generation failed:", error);
       setAiOutput(prev => ({ ...prev, isGenerating: false }));
